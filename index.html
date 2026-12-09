@@ -111,6 +111,8 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
       <button class="btn grow" id="x-gpx">Exporter GPX</button>
       <button class="btn grow" id="x-clr">Effacer</button>
     </div>
+    <button class="btn" id="x-now">Sauvegarder maintenant (GPX + Excel)</button>
+    <p class="hint" id="auto-s"></p>
     <div class="scroll"><table id="log"><thead><tr><th>Heure</th><th>Lat</th><th>Lon</th><th>km/h</th><th>Cap</th></tr></thead><tbody></tbody></table></div>
   </div>
 
@@ -140,7 +142,8 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
 <script>
 const $=id=>document.getElementById(id);
 const pad=n=>String(n).padStart(2,'0');
-const KEY='gps-train-v1', PKEY='gps-train-pts-v1', MAXPTS=60000;
+const KEY='gps-train-v1', PKEY='gps-train-pts-v1', RKEY='gps-train-run-v1', MAXPTS=60000, AUTO_MS=600000;
+let lastSave=0, lastAuto=0, autoN=0;
 const cfg={base:'https://wifi.sncf',every:1000};
 let running=false, simMode=false, timer=0, busy=false, recOn=false, pts=[], lastTs=null, lastSeen=0, errN=0, detTimer=0, wake=null, simT0=0;
 
@@ -150,7 +153,12 @@ $('base').value=cfg.base; $('every').value=String(cfg.every);
 $('base').onchange=()=>{cfg.base=$('base').value.trim().replace(/\/+$/,'')||'https://wifi.sncf';$('base').value=cfg.base;save()};
 $('every').onchange=()=>{cfg.every=+$('every').value;save();if(running){clearInterval(timer);timer=setInterval(tick,cfg.every)}};
 function save(){try{localStorage.setItem(KEY,JSON.stringify(cfg))}catch(e){}}
-function savePts(){try{localStorage.setItem(PKEY,JSON.stringify(pts))}catch(e){}}
+function savePts(){try{localStorage.setItem(PKEY,JSON.stringify(pts))}catch(e){} idbSet('pts',pts)}
+/* copie de secours dans IndexedDB (au cas où localStorage serait vidé) */
+function idbOpen(){return new Promise((res,rej)=>{const q=indexedDB.open('gps-train-db',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
+async function idbSet(k,v){try{const d=await idbOpen();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error)});d.close()}catch(e){}}
+async function idbGet(k){try{const d=await idbOpen();const v=await new Promise((res,rej)=>{const r=d.transaction('kv').objectStore('kv').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});d.close();return v}catch(e){return undefined}}
+function saveRun(){try{localStorage.setItem(RKEY,JSON.stringify({running:running&&!simMode,recOn}))}catch(e){}}
 let tt=0;function toast(m){const t=$('toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,3000)}
 
 /* ---------- Lecture de l'API ---------- */
@@ -256,7 +264,7 @@ function start(sim){
   simMode=sim; running=true; errN=0; lastSeen=0; simT0=Date.now();
   $('go').textContent='Arrêter'; $('go').classList.remove('primary'); $('sim').disabled=true;
   setStatus('wait','Connexion…','Lecture de l\'API en cours.');
-  tick(); timer=setInterval(tick,cfg.every);
+  saveRun(); tick(); timer=setInterval(tick,cfg.every);
   loadDetails(); detTimer=setInterval(loadDetails,30000);
   try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(w=>wake=w).catch(()=>{})}catch(e){}
 }
@@ -266,6 +274,7 @@ function stop(){
   setStatus('','Déconnecté','Connectez-vous au Wi-Fi du train, puis appuyez sur Démarrer.'); showErr('');
   try{wake&&wake.release();wake=null}catch(e){}
   if(recOn)toggleRec();
+  saveRun();
 }
 $('go').onclick=()=>running?stop():start(false);
 $('sim').onclick=()=>start(true);
@@ -275,32 +284,57 @@ document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&running&
 function addPoint(g){
   pts.push([g.ts,g.lat,g.lon,g.alt,g.kmh===null?null:+g.kmh.toFixed(1),g.hdg,g.fix]);
   if(pts.length>MAXPTS)pts.splice(0,pts.length-MAXPTS);
-  if(pts.length%10===0)savePts();
+  if(Date.now()-lastSave>5000){lastSave=Date.now();savePts()}
   renderLog();
 }
 function toggleRec(){
   recOn=!recOn; $('rec').textContent=recOn?"Arrêter l'enregistrement":"Démarrer l'enregistrement"; $('rec').classList.toggle('rec',recOn);
-  if(!recOn)savePts(); renderLog();
+  if(!recOn)savePts(); saveRun(); renderLog();
 }
 function renderLog(){
   $('rec-s').textContent=pts.length?`${pts.length} point(s) enregistré(s)${recOn?' — enregistrement en cours':''}.`:(recOn?'Enregistrement en cours, en attente de position.':'Aucun point enregistré.');
   $('log').tBodies[0].innerHTML=pts.slice(-8).reverse().map(p=>{const d=new Date(p[0]*1000);return `<tr><td>${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}</td><td>${p[1].toFixed(5)}</td><td>${p[2].toFixed(5)}</td><td>${p[4]===null?'—':Math.round(p[4])}</td><td>${p[5]===null?'—':Math.round(p[5])}</td></tr>`}).join('');
-  ['x-csv','x-gpx','x-clr'].forEach(i=>$(i).disabled=!pts.length);
+  ['x-csv','x-gpx','x-clr','x-now'].forEach(i=>$(i).disabled=!pts.length);
 }
 $('rec').onclick=toggleRec;
 $('x-clr').onclick=()=>{ if($('x-clr').dataset.arm==='1'){pts=[];savePts();renderLog();$('x-clr').textContent='Effacer';$('x-clr').dataset.arm='';toast('Points effacés')}else{$('x-clr').dataset.arm='1';$('x-clr').textContent='Confirmer l\'effacement';setTimeout(()=>{$('x-clr').dataset.arm='';$('x-clr').textContent='Effacer'},4000)} };
 function stamp(){const d=new Date();return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`}
 function saveBlob(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}
 const fr=v=>v===null||v===undefined?'':String(v).replace('.',',');
-$('x-csv').onclick=()=>{
+function buildCSV(){
   const head=['horodatage_utc','latitude','longitude','altitude_m','vitesse_kmh','cap_deg','fix'];
   const rows=pts.map(p=>new Date(p[0]*1000).toISOString()+';'+[p[1].toFixed(7),p[2].toFixed(7),p[3],p[4],p[5],p[6]].map(fr).join(';'));
-  saveBlob(new Blob(['﻿'+head.join(';')+'\r\n'+rows.join('\r\n')],{type:'text/csv;charset=utf-8'}),`gps_train_${stamp()}.csv`);
-};
-$('x-gpx').onclick=()=>{
+  return '\ufeff'+head.join(';')+'\r\n'+rows.join('\r\n');
+}
+function buildGPX(){
   const trk=pts.map(p=>`<trkpt lat="${p[1].toFixed(7)}" lon="${p[2].toFixed(7)}">${p[3]!==null?`<ele>${p[3]}</ele>`:''}<time>${new Date(p[0]*1000).toISOString()}</time></trkpt>`).join('\n');
-  saveBlob(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GPS Train" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Trajet ${stamp()}</name><trkseg>\n${trk}\n</trkseg></trk></gpx>`],{type:'application/gpx+xml'}),`gps_train_${stamp()}.gpx`);
-};
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GPS Train" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Trajet ${stamp()}</name><trkseg>\n${trk}\n</trkseg></trk></gpx>`;
+}
+const csvBlob=()=>new Blob([buildCSV()],{type:'text/csv;charset=utf-8'});
+const gpxBlob=()=>new Blob([buildGPX()],{type:'application/gpx+xml'});
+$('x-csv').onclick=()=>saveBlob(csvBlob(),`gps_train_${stamp()}.csv`);
+$('x-gpx').onclick=()=>saveBlob(gpxBlob(),`gps_train_${stamp()}.gpx`);
+
+/* ---------- Sauvegarde automatique toutes les 10 minutes : GPX + CSV (s'ouvre dans Excel) ---------- */
+function hm(t){const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())}
+function renderAuto(){
+  $('auto-s').textContent=lastAuto?`Dernière sauvegarde : ${hm(lastAuto)} (${autoN} points). Si Safari a bloqué les téléchargements, touchez « Sauvegarder maintenant ».`:`Sauvegarde automatique GPX + Excel toutes les 10 min pendant l'enregistrement.`;
+}
+function autoSave(){
+  if(!pts.length)return false;
+  const st=stamp();
+  savePts();
+  saveBlob(gpxBlob(),`gps_train_${st}.gpx`);
+  setTimeout(()=>saveBlob(csvBlob(),`gps_train_${st}.csv`),900);
+  lastAuto=Date.now(); autoN=pts.length; renderAuto();
+  return true;
+}
+$('x-now').onclick=()=>{ if(autoSave())toast('Fichiers GPX et Excel envoyés') };
+setInterval(()=>{ if(recOn&&pts.length&&pts.length>autoN){ autoSave(); toast('Sauvegarde automatique '+hm(Date.now())) } },AUTO_MS);
+// on sauvegarde aussi dès que la page passe en arrière-plan ou se ferme
+const flush=()=>{ if(pts.length){savePts()} saveRun() };
+document.addEventListener('visibilitychange',()=>{ if(document.hidden)flush() });
+window.addEventListener('pagehide',flush);
 const APPURL=location.href.split('#')[0].split('?')[0];
 const BM_APP="javascript:fetch('"+APPURL+"',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){document.open();document.write(t.replace('<head>','<head><base href=\""+APPURL+"\">'));document.close()}).catch(function(e){alert('Appli injoignable : '+e)})";
 const BM="javascript:(function(){if(window.__gt){var q=document.getElementById('gt');q.style.display=q.style.display=='none'?'block':'none';return}window.__gt=1;var P=[],rec=0,busy=0,o=document.createElement('div');o.id='gt';o.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:2147483647;background:rgb(20,33,61);color:white;font:16px/1.3 system-ui;padding:12px;border-radius:14px';o.innerHTML='<div id=\"gv\" style=\"font:700 46px/1.1 system-ui\">--</div><div id=\"gp\" style=\"opacity:.8\">En attente...</div><div style=\"margin-top:8px\"><button id=\"gr\">Enregistrer</button> <button id=\"gx\">GPX</button> <button id=\"gc\">Masquer</button></div>';document.body.appendChild(o);var g=function(i){return document.getElementById(i)};function tick(){if(busy)return;busy=1;fetch('/router/api/train/gps',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){busy=0;if(!j||j.latitude==null){g('gp').textContent='Pas de position';return}var k=j.speed==null?null:Math.round(j.speed*3.6);g('gv').textContent=(k==null?'--':k)+' km/h';g('gp').textContent=j.latitude.toFixed(5)+', '+j.longitude.toFixed(5)+' - cap '+Math.round(j.heading)+(rec?' - '+P.length+' pts':'');if(rec&&(!P.length||P[P.length-1][0]!=j.timestamp))P.push([j.timestamp,j.latitude,j.longitude,j.altitude,k])}).catch(function(e){busy=0;g('gp').textContent='Erreur: '+e})}setInterval(tick,1000);tick();g('gr').onclick=function(){rec=!rec;this.textContent=rec?'Arreter':'Enregistrer'};g('gx').onclick=function(){if(!P.length)return;var s='<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\" creator=\"GPS Train\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>'+P.map(function(p){return '<trkpt lat=\"'+p[1]+'\" lon=\"'+p[2]+'\"><ele>'+p[3]+'</ele><time>'+new Date(p[0]*1000).toISOString()+'</time></trkpt>'}).join('')+'</trkseg></trk></gpx>';var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'application/gpx+xml'}));a.download='gps_train.gpx';document.body.appendChild(a);a.click()};g('gc').onclick=function(){o.style.display='none'}})()";
@@ -312,7 +346,15 @@ const copyBM=async v=>{
 };
 $('bm-copy').onclick=()=>copyBM(BM);
 $('bm-app').onclick=()=>copyBM(BM_APP);
-renderLog();
+/* démarrage : récupère les points (localStorage ou copie IndexedDB) et reprend tout seul après un rechargement */
+(async()=>{
+  const b=await idbGet('pts');
+  if(Array.isArray(b)&&b.length>pts.length)pts=b;
+  renderLog(); renderAuto();
+  let rs={}; try{rs=JSON.parse(localStorage.getItem(RKEY)||'{}')}catch(e){}
+  if(rs.running){ start(false); if(rs.recOn&&!recOn)toggleRec(); toast('Page rechargée : lecture et enregistrement repris ('+pts.length+' points conservés)',5000) }
+  else if(pts.length)toast(pts.length+' points du trajet précédent conservés',4000);
+})();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
