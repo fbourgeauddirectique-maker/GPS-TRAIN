@@ -140,6 +140,12 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
   </details>
 </div>
 <div class="autobar" id="autobar" hidden><span id="autobar-t"></span><button class="btn primary" id="autobar-b">GPX + Excel</button></div>
+<div class="autobar" id="cp" hidden style="flex-direction:column;align-items:stretch">
+  <span id="cp-why"></span><span>Copiez les données, puis collez-les dans Notes, Mail ou Excel :</span>
+  <button class="btn primary" id="cp-csv">Copier le CSV (Excel)</button>
+  <button class="btn primary" id="cp-gpx">Copier le GPX</button>
+  <button class="btn" id="cp-x">Fermer</button>
+</div>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -317,12 +323,36 @@ const csvBlob=()=>new Blob([buildCSV()],{type:'text/csv;charset=utf-8'});
 const gpxBlob=()=>new Blob([buildGPX()],{type:'application/gpx+xml'});
 /* Export par la feuille de partage d'iOS (Enregistrer dans Fichiers, AirDrop, Mail…) : la page reste ouverte,
    contrairement à un téléchargement qui fait quitter la page. Repli : téléchargement classique. */
-const mkFile=(blob,name)=>new File([blob],name,{type:blob.type});
+const mkFile=(blob,name)=>new File([blob],name,{type:blob.type.split(';')[0]});
+const retype=(f,t)=>new File([f],f.name,{type:t});
+let cpFiles=[];
+function showCopy(files,why){
+  cpFiles=files;
+  $('cp-why').textContent=why||'';
+  $('cp-csv').hidden=!files.some(f=>/\.csv$/.test(f.name)); $('cp-gpx').hidden=!files.some(f=>/\.gpx$/.test(f.name));
+  $('cp').hidden=false;
+}
+async function copyFile(ext){
+  const f=cpFiles.find(x=>x.name.endsWith(ext)); if(!f)return;
+  try{ await navigator.clipboard.writeText(await f.text()); toast('Copié : collez-le dans Notes, Mail ou Excel') }
+  catch(e){ toast('Copie impossible : '+(e&&e.name||'erreur')) }
+}
+$('cp-csv').onclick=()=>copyFile('.csv'); $('cp-gpx').onclick=()=>copyFile('.gpx'); $('cp-x').onclick=()=>{$('cp').hidden=true};
+/* Partage via la feuille iOS ; essaie plusieurs types de fichier (iOS refuse certains types comme application/gpx+xml).
+   Jamais de téléchargement : il ferait quitter la page. En cas d'échec : panneau de copie du texte. */
 async function shareOrSave(files){
-  try{
-    if(navigator.canShare&&navigator.canShare({files})){ await navigator.share({files,title:'GPS Train'}); return true }
-  }catch(e){ if(e&&e.name==='AbortError')return false }
-  files.forEach((f,i)=>setTimeout(()=>saveBlob(f,f.name),i*900)); return true;
+  let err=null;
+  const variants=[files,files.map(f=>retype(f,'text/plain'))];
+  if(navigator.share&&navigator.canShare){
+    for(const v of variants){
+      let can=false; try{can=navigator.canShare({files:v})}catch(e){}
+      if(!can)continue;
+      try{ await navigator.share({files:v,title:'GPS Train'}); return true }
+      catch(e){ if(e&&e.name==='AbortError')return false; err=e }
+    }
+  }
+  const why=err?`Le partage a échoué (${err.name||'erreur'}${err.message?' : '+err.message:''}).`:`Cet appareil n'accepte pas le partage de fichiers depuis cette page.`;
+  showCopy(files,why); return false;
 }
 $('x-csv').onclick=()=>pts.length&&shareOrSave([mkFile(csvBlob(),`gps_train_${stamp()}.csv`)]);
 $('x-gpx').onclick=()=>pts.length&&shareOrSave([mkFile(gpxBlob(),`gps_train_${stamp()}.gpx`)]);
