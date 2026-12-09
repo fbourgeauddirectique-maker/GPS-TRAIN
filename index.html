@@ -122,7 +122,9 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
       <li>Dans Safari, ajoutez n'importe quelle page aux favoris, puis modifiez ce favori : remplacez son adresse par le texte copié (collez-le), nommez-le « GPS Train ».</li>
       <li>Dans le train, ouvrez wifi.sncf, puis touchez le favori (icône Favoris) : le bandeau GPS apparaît en haut de la page.</li>
     </ol>
-    <div class="bar"><button class="btn grow" id="bm-copy">Copier le signet</button></div>
+    <div class="bar"><button class="btn grow primary" id="bm-app">Copier le signet « appli complète »</button></div>
+    <p class="hint" style="margin-top:6px">Sur la page wifi.sncf, ce signet charge cette appli entière (vitesse, enregistrement, journal, export) : elle lit alors le train sans blocage.</p>
+    <div class="bar" style="margin-top:8px"><button class="btn grow" id="bm-copy">Copier le signet « bandeau » (plus léger)</button></div>
     <textarea id="bm-txt" readonly rows="3" style="width:100%;margin-top:8px;font:12px var(--f-mono);border:1px solid var(--line);border-radius:9px;background:var(--surface2);color:var(--ink);padding:8px"></textarea>
   </details>
 
@@ -299,12 +301,17 @@ $('x-gpx').onclick=()=>{
   const trk=pts.map(p=>`<trkpt lat="${p[1].toFixed(7)}" lon="${p[2].toFixed(7)}">${p[3]!==null?`<ele>${p[3]}</ele>`:''}<time>${new Date(p[0]*1000).toISOString()}</time></trkpt>`).join('\n');
   saveBlob(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GPS Train" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Trajet ${stamp()}</name><trkseg>\n${trk}\n</trkseg></trk></gpx>`],{type:'application/gpx+xml'}),`gps_train_${stamp()}.gpx`);
 };
+const APPURL=location.href.split('#')[0].split('?')[0];
+const BM_APP="javascript:fetch('"+APPURL+"',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){document.open();document.write(t.replace('<head>','<head><base href=\""+APPURL+"\">'));document.close()}).catch(function(e){alert('Appli injoignable : '+e)})";
 const BM="javascript:(function(){if(window.__gt){var q=document.getElementById('gt');q.style.display=q.style.display=='none'?'block':'none';return}window.__gt=1;var P=[],rec=0,busy=0,o=document.createElement('div');o.id='gt';o.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:2147483647;background:rgb(20,33,61);color:white;font:16px/1.3 system-ui;padding:12px;border-radius:14px';o.innerHTML='<div id=\"gv\" style=\"font:700 46px/1.1 system-ui\">--</div><div id=\"gp\" style=\"opacity:.8\">En attente...</div><div style=\"margin-top:8px\"><button id=\"gr\">Enregistrer</button> <button id=\"gx\">GPX</button> <button id=\"gc\">Masquer</button></div>';document.body.appendChild(o);var g=function(i){return document.getElementById(i)};function tick(){if(busy)return;busy=1;fetch('/router/api/train/gps',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){busy=0;if(!j||j.latitude==null){g('gp').textContent='Pas de position';return}var k=j.speed==null?null:Math.round(j.speed*3.6);g('gv').textContent=(k==null?'--':k)+' km/h';g('gp').textContent=j.latitude.toFixed(5)+', '+j.longitude.toFixed(5)+' - cap '+Math.round(j.heading)+(rec?' - '+P.length+' pts':'');if(rec&&(!P.length||P[P.length-1][0]!=j.timestamp))P.push([j.timestamp,j.latitude,j.longitude,j.altitude,k])}).catch(function(e){busy=0;g('gp').textContent='Erreur: '+e})}setInterval(tick,1000);tick();g('gr').onclick=function(){rec=!rec;this.textContent=rec?'Arreter':'Enregistrer'};g('gx').onclick=function(){if(!P.length)return;var s='<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\" creator=\"GPS Train\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>'+P.map(function(p){return '<trkpt lat=\"'+p[1]+'\" lon=\"'+p[2]+'\"><ele>'+p[3]+'</ele><time>'+new Date(p[0]*1000).toISOString()+'</time></trkpt>'}).join('')+'</trkseg></trk></gpx>';var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'application/gpx+xml'}));a.download='gps_train.gpx';document.body.appendChild(a);a.click()};g('gc').onclick=function(){o.style.display='none'}})()";
-$('bm-txt').value=BM;
-$('bm-copy').onclick=async()=>{
-  try{await navigator.clipboard.writeText(BM);toast('Signet copié')}
-  catch(e){const t=$('bm-txt');t.focus();t.select();t.setSelectionRange(0,BM.length);toast('Sélectionné : touchez Copier dans le menu')}
+$('bm-txt').value=BM_APP;
+const copyBM=async v=>{
+  $('bm-txt').value=v;
+  try{await navigator.clipboard.writeText(v);toast('Signet copié')}
+  catch(e){const t=$('bm-txt');t.focus();t.select();t.setSelectionRange(0,v.length);toast('Sélectionné : touchez Copier dans le menu')}
 };
+$('bm-copy').onclick=()=>copyBM(BM);
+$('bm-app').onclick=()=>copyBM(BM_APP);
 renderLog();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
