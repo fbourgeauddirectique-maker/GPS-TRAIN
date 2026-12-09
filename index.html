@@ -68,6 +68,8 @@ details summary{cursor:pointer;font:600 .95rem var(--f-body);color:var(--muted)}
 input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surface2);border:1px solid var(--line);border-radius:9px;padding:10px 12px;width:100%;min-height:44px}
 .hint{font-size:.85rem;color:var(--muted);margin:0}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:99px;font-size:.93rem;max-width:90%;z-index:5}
+.autobar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 12px;border-radius:14px;display:flex;gap:10px;align-items:center;justify-content:space-between;z-index:6}
+.autobar span{font-size:.95rem}.autobar .btn{min-height:42px;white-space:nowrap}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -111,7 +113,7 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
       <button class="btn grow" id="x-gpx">Exporter GPX</button>
       <button class="btn grow" id="x-clr">Effacer</button>
     </div>
-    <button class="btn" id="x-now">Sauvegarder maintenant (GPX + Excel)</button>
+    <button class="btn" id="x-now">Enregistrer GPX + Excel maintenant</button>
     <p class="hint" id="auto-s"></p>
     <div class="scroll"><table id="log"><thead><tr><th>Heure</th><th>Lat</th><th>Lon</th><th>km/h</th><th>Cap</th></tr></thead><tbody></tbody></table></div>
   </div>
@@ -137,6 +139,7 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
     <p class="hint" style="margin-top:10px">L'application lit <span style="font-family:var(--f-mono)">/router/api/train/gps</span> et <span style="font-family:var(--f-mono)">/router/api/train/details</span>. Elle ne fonctionne que connecté au Wi-Fi du train, portail validé. Le mode simulation permet de l'essayer ailleurs.</p>
   </details>
 </div>
+<div class="autobar" id="autobar" hidden><span id="autobar-t"></span><button class="btn primary" id="autobar-b">GPX + Excel</button></div>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -312,25 +315,41 @@ function buildGPX(){
 }
 const csvBlob=()=>new Blob([buildCSV()],{type:'text/csv;charset=utf-8'});
 const gpxBlob=()=>new Blob([buildGPX()],{type:'application/gpx+xml'});
-$('x-csv').onclick=()=>saveBlob(csvBlob(),`gps_train_${stamp()}.csv`);
-$('x-gpx').onclick=()=>saveBlob(gpxBlob(),`gps_train_${stamp()}.gpx`);
+/* Export par la feuille de partage d'iOS (Enregistrer dans Fichiers, AirDrop, Mail…) : la page reste ouverte,
+   contrairement à un téléchargement qui fait quitter la page. Repli : téléchargement classique. */
+const mkFile=(blob,name)=>new File([blob],name,{type:blob.type});
+async function shareOrSave(files){
+  try{
+    if(navigator.canShare&&navigator.canShare({files})){ await navigator.share({files,title:'GPS Train'}); return true }
+  }catch(e){ if(e&&e.name==='AbortError')return false }
+  files.forEach((f,i)=>setTimeout(()=>saveBlob(f,f.name),i*900)); return true;
+}
+$('x-csv').onclick=()=>pts.length&&shareOrSave([mkFile(csvBlob(),`gps_train_${stamp()}.csv`)]);
+$('x-gpx').onclick=()=>pts.length&&shareOrSave([mkFile(gpxBlob(),`gps_train_${stamp()}.gpx`)]);
 
-/* ---------- Sauvegarde automatique toutes les 10 minutes : GPX + CSV (s'ouvre dans Excel) ---------- */
+/* ---------- Rappel de sauvegarde toutes les 10 minutes ---------- */
+// Safari interdit les enregistrements de fichiers sans geste de votre part : un bandeau demande donc un toucher.
+// Entre-temps les points sont gardés en double dans la mémoire du navigateur (et repris après un rechargement).
 function hm(t){const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())}
 function renderAuto(){
-  $('auto-s').textContent=lastAuto?`Dernière sauvegarde : ${hm(lastAuto)} (${autoN} points). Si Safari a bloqué les téléchargements, touchez « Sauvegarder maintenant ».`:`Sauvegarde automatique GPX + Excel toutes les 10 min pendant l'enregistrement.`;
+  $('auto-s').textContent=lastAuto?`Dernière sauvegarde de fichiers : ${hm(lastAuto)} (${autoN} points).`:`Un rappel apparaît toutes les 10 min pendant l'enregistrement.`;
 }
-function autoSave(){
+async function saveNow(){
   if(!pts.length)return false;
-  const st=stamp();
-  savePts();
-  saveBlob(gpxBlob(),`gps_train_${st}.gpx`);
-  setTimeout(()=>saveBlob(csvBlob(),`gps_train_${st}.csv`),900);
-  lastAuto=Date.now(); autoN=pts.length; renderAuto();
-  return true;
+  const st=stamp(); savePts();
+  const ok=await shareOrSave([mkFile(gpxBlob(),`gps_train_${st}.gpx`),mkFile(csvBlob(),`gps_train_${st}.csv`)]);
+  if(ok){ lastAuto=Date.now(); autoN=pts.length; renderAuto(); $('autobar').hidden=true }
+  return ok;
 }
-$('x-now').onclick=()=>{ if(autoSave())toast('Fichiers GPX et Excel envoyés') };
-setInterval(()=>{ if(recOn&&pts.length&&pts.length>autoN){ autoSave(); toast('Sauvegarde automatique '+hm(Date.now())) } },AUTO_MS);
+function autoPrompt(){
+  if(!pts.length)return;
+  savePts();
+  $('autobar-t').textContent=`${pts.length} points enregistrés — pensez à sauvegarder`;
+  $('autobar').hidden=false;
+}
+$('x-now').onclick=saveNow;
+$('autobar-b').onclick=saveNow;
+setInterval(()=>{ if(recOn&&pts.length>autoN)autoPrompt() },AUTO_MS);
 // on sauvegarde aussi dès que la page passe en arrière-plan ou se ferme
 const flush=()=>{ if(pts.length){savePts()} saveRun() };
 document.addEventListener('visibilitychange',()=>{ if(document.hidden)flush() });
