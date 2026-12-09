@@ -114,6 +114,18 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
     <div class="scroll"><table id="log"><thead><tr><th>Heure</th><th>Lat</th><th>Lon</th><th>km/h</th><th>Cap</th></tr></thead><tbody></tbody></table></div>
   </div>
 
+  <details class="card" id="bm">
+    <summary>Mode depuis wifi.sncf (si la lecture est bloquée)</summary>
+    <p class="hint" style="margin-top:10px">Safari empêche cette page de lire l'API du train. Ce mode contourne le problème : un signet affiche vitesse, position et enregistrement GPX directement sur la page wifi.sncf.</p>
+    <ol class="hint" style="padding-left:20px;margin:8px 0">
+      <li>Touchez « Copier le signet ».</li>
+      <li>Dans Safari, ajoutez n'importe quelle page aux favoris, puis modifiez ce favori : remplacez son adresse par le texte copié (collez-le), nommez-le « GPS Train ».</li>
+      <li>Dans le train, ouvrez wifi.sncf, puis touchez le favori (icône Favoris) : le bandeau GPS apparaît en haut de la page.</li>
+    </ol>
+    <div class="bar"><button class="btn grow" id="bm-copy">Copier le signet</button></div>
+    <textarea id="bm-txt" readonly rows="3" style="width:100%;margin-top:8px;font:12px var(--f-mono);border:1px solid var(--line);border-radius:9px;background:var(--surface2);color:var(--ink);padding:8px"></textarea>
+  </details>
+
   <details class="card">
     <summary>Réglages</summary>
     <div class="fld"><label for="base">Adresse de l'API</label><input id="base" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
@@ -146,7 +158,16 @@ async function getJSON(path){
     const r=await fetch(cfg.base+path,{cache:'no-store',signal:ctl.signal});
     if(!r.ok)throw {kind:'http',status:r.status};
     return await r.json();
-  }catch(e){ if(e&&e.kind)throw e; throw {kind:(e&&e.name==='AbortError')?'timeout':(e instanceof SyntaxError?'json':'net')} }
+  }catch(e){
+    if(e&&e.kind)throw e;
+    if(e&&e.name==='AbortError')throw {kind:'timeout'};
+    if(e instanceof SyntaxError)throw {kind:'json'};
+    // échec réseau ou blocage CORS ? une requête « opaque » réussit si le serveur répond mais que la lecture est interdite
+    const c2=new AbortController(), t2=setTimeout(()=>c2.abort(),3000);
+    try{ await fetch(cfg.base+path,{mode:'no-cors',cache:'no-store',signal:c2.signal}); clearTimeout(t2); }
+    catch(e2){ clearTimeout(t2); throw {kind:'net'} }
+    throw {kind:'cors'};
+  }
   finally{clearTimeout(to)}
 }
 const num=v=>(v===null||v===undefined||v==='')?null:(isFinite(+v)?+v:null);
@@ -175,7 +196,8 @@ const SIM_DETAILS={number:'6601',carrier:'INOUI',stops:[{label:'Paris Gare de Ly
 function setStatus(kind,t,s){$('led').className='led '+kind;$('st-t').textContent=t;$('st-s').textContent=s}
 function showErr(m){const e=$('err');e.hidden=!m;e.textContent=m||''}
 const ERRTXT={
-  net:"Impossible de joindre l'API du train. Vérifiez que vous êtes sur le Wi-Fi du train et que le portail est validé dans le navigateur. Si le Wi-Fi est bien connecté, le navigateur bloque peut-être la lecture (règle CORS) : utilisez alors le script PC fourni.",
+  net:"Impossible de joindre l'API du train. Vérifiez que vous êtes sur le Wi-Fi du train et que le portail wifi.sncf est validé dans le navigateur.",
+  cors:"Le train répond, mais Safari interdit à cette page de lire les données (règle CORS). Utilisez le « Mode depuis wifi.sncf » en bas de page.",
   timeout:"L'API ne répond pas (délai dépassé). Le réseau du train est peut-être saturé ou la connexion n'est pas validée.",
   http:s=>`L'API a répondu avec une erreur (${s}).`,
   json:"La réponse de l'API n'a pas le format attendu."
@@ -194,6 +216,7 @@ async function tick(){
   }catch(e){
     errN++;
     setStatus('bad','Pas de données',errN>1?`${errN} échecs de suite.`:'Nouvelle tentative…');
+    if(e.kind==='cors')$('bm').open=true;
     showErr(typeof ERRTXT[e.kind]==='function'?ERRTXT[e.kind](e.status):ERRTXT[e.kind]||ERRTXT.net);
   }
   busy=false;
@@ -275,6 +298,12 @@ $('x-csv').onclick=()=>{
 $('x-gpx').onclick=()=>{
   const trk=pts.map(p=>`<trkpt lat="${p[1].toFixed(7)}" lon="${p[2].toFixed(7)}">${p[3]!==null?`<ele>${p[3]}</ele>`:''}<time>${new Date(p[0]*1000).toISOString()}</time></trkpt>`).join('\n');
   saveBlob(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GPS Train" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Trajet ${stamp()}</name><trkseg>\n${trk}\n</trkseg></trk></gpx>`],{type:'application/gpx+xml'}),`gps_train_${stamp()}.gpx`);
+};
+const BM="javascript:(function(){if(window.__gt){var q=document.getElementById('gt');q.style.display=q.style.display=='none'?'block':'none';return}window.__gt=1;var P=[],rec=0,busy=0,o=document.createElement('div');o.id='gt';o.style.cssText='position:fixed;left:8px;right:8px;top:8px;z-index:2147483647;background:rgb(20,33,61);color:white;font:16px/1.3 system-ui;padding:12px;border-radius:14px';o.innerHTML='<div id=\"gv\" style=\"font:700 46px/1.1 system-ui\">--</div><div id=\"gp\" style=\"opacity:.8\">En attente...</div><div style=\"margin-top:8px\"><button id=\"gr\">Enregistrer</button> <button id=\"gx\">GPX</button> <button id=\"gc\">Masquer</button></div>';document.body.appendChild(o);var g=function(i){return document.getElementById(i)};function tick(){if(busy)return;busy=1;fetch('/router/api/train/gps',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){busy=0;if(!j||j.latitude==null){g('gp').textContent='Pas de position';return}var k=j.speed==null?null:Math.round(j.speed*3.6);g('gv').textContent=(k==null?'--':k)+' km/h';g('gp').textContent=j.latitude.toFixed(5)+', '+j.longitude.toFixed(5)+' - cap '+Math.round(j.heading)+(rec?' - '+P.length+' pts':'');if(rec&&(!P.length||P[P.length-1][0]!=j.timestamp))P.push([j.timestamp,j.latitude,j.longitude,j.altitude,k])}).catch(function(e){busy=0;g('gp').textContent='Erreur: '+e})}setInterval(tick,1000);tick();g('gr').onclick=function(){rec=!rec;this.textContent=rec?'Arreter':'Enregistrer'};g('gx').onclick=function(){if(!P.length)return;var s='<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\" creator=\"GPS Train\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>'+P.map(function(p){return '<trkpt lat=\"'+p[1]+'\" lon=\"'+p[2]+'\"><ele>'+p[3]+'</ele><time>'+new Date(p[0]*1000).toISOString()+'</time></trkpt>'}).join('')+'</trkseg></trk></gpx>';var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'application/gpx+xml'}));a.download='gps_train.gpx';document.body.appendChild(a);a.click()};g('gc').onclick=function(){o.style.display='none'}})()";
+$('bm-txt').value=BM;
+$('bm-copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(BM);toast('Signet copié')}
+  catch(e){const t=$('bm-txt');t.focus();t.select();t.setSelectionRange(0,BM.length);toast('Sélectionné : touchez Copier dans le menu')}
 };
 renderLog();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
