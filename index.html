@@ -144,6 +144,7 @@ input,select{font:400 16px var(--f-body);color:var(--ink);background:var(--surfa
   <span id="cp-why"></span><span>Copiez les données, puis collez-les dans Notes, Mail ou Excel :</span>
   <button class="btn primary" id="cp-csv">Copier le CSV (Excel)</button>
   <button class="btn primary" id="cp-gpx">Copier le GPX</button>
+  <textarea id="cp-ta" readonly rows="4" hidden style="width:100%;font:12px var(--f-mono);border-radius:9px;padding:8px"></textarea>
   <button class="btn" id="cp-x">Fermer</button>
 </div>
 <div class="toast" id="toast" hidden></div>
@@ -327,17 +328,21 @@ const mkFile=(blob,name)=>new File([blob],name,{type:blob.type.split(';')[0]});
 const retype=(f,t)=>new File([f],f.name,{type:t});
 let cpFiles=[];
 function showCopy(files,why){
-  cpFiles=files;
+  cpFiles=files; cpTxt={csv:buildCSV(),gpx:buildGPX()}; $('cp-ta').hidden=true;
   $('cp-why').textContent=why||'';
   $('cp-csv').hidden=!files.some(f=>/\.csv$/.test(f.name)); $('cp-gpx').hidden=!files.some(f=>/\.gpx$/.test(f.name));
   $('cp').hidden=false;
 }
-async function copyFile(ext){
-  const f=cpFiles.find(x=>x.name.endsWith(ext)); if(!f)return;
-  try{ await navigator.clipboard.writeText(await f.text()); toast('Copié : collez-le dans Notes, Mail ou Excel') }
-  catch(e){ toast('Copie impossible : '+(e&&e.name||'erreur')) }
+// la copie doit se faire tout de suite après le toucher (sans attente), sinon iOS la refuse : le texte est donc préparé d'avance
+let cpTxt={csv:'',gpx:''};
+function copyText(txt,label){
+  const ta=$('cp-ta'); ta.hidden=false; ta.value=txt;
+  let done=false;
+  try{ ta.focus(); ta.select(); ta.setSelectionRange(0,txt.length); done=document.execCommand&&document.execCommand('copy') }catch(e){}
+  if(!done){ try{navigator.clipboard.writeText(txt).then(()=>toast(label+' copié'),()=>{}); done=true}catch(e){} }
+  toast(done?label+' copié : collez-le dans Notes, Mail ou Excel':'Texte sélectionné : touchez « Copier » dans le menu');
 }
-$('cp-csv').onclick=()=>copyFile('.csv'); $('cp-gpx').onclick=()=>copyFile('.gpx'); $('cp-x').onclick=()=>{$('cp').hidden=true};
+$('cp-csv').onclick=()=>copyText(cpTxt.csv,'CSV'); $('cp-gpx').onclick=()=>copyText(cpTxt.gpx,'GPX'); $('cp-x').onclick=()=>{$('cp').hidden=true};
 /* Partage via la feuille iOS ; essaie plusieurs types de fichier (iOS refuse certains types comme application/gpx+xml).
    Jamais de téléchargement : il ferait quitter la page. En cas d'échec : panneau de copie du texte. */
 async function shareOrSave(files){
